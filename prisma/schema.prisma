@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgRole {
+  OWNER
+  ADMIN
+  MEMBER
+  AUDITOR
+}
+
+enum SecretStatus {
+  ACTIVE
+  ROTATED
+  REVOKED
+}
+
+enum AuditAction {
+  AUTH_REGISTER
+  AUTH_LOGIN
+  AUTH_REFRESH
+  AUTH_LOGOUT
+  ORG_CREATED
+  MEMBER_INVITED
+  MEMBER_ROLE_UPDATED
+  MEMBER_REMOVED
+  SECRET_CREATED
+  SECRET_REVEALED
+  SECRET_ROTATED
+  SECRET_REVOKED
+  SHARE_CREATED
+  SHARE_CONSUMED
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  memberships    Membership[]
+  refreshTokens  RefreshToken[]
+  createdSecrets Secret[]       @relation("SecretCreator")
+  createdShares  OneTimeShare[] @relation("ShareCreator")
+  auditLogs      AuditLog[]     @relation("AuditActor")
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  familyId  String    @map("family_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  memberships   Membership[]
+  secrets       Secret[]
+  oneTimeShares OneTimeShare[]
+  auditLogs     AuditLog[]
+
+  @@map("organizations")
+}
+
+model Membership {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  role           OrgRole  @default(MEMBER)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+  @@map("memberships")
+}
+
+model Secret {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  createdById    String       @map("created_by_id") @db.Uuid
+  name           String
+  description    String?
+  environment    String       @default("production")
+  keyPrefix      String       @map("key_prefix")
+  ciphertext     String
+  iv             String
+  authTag        String       @map("auth_tag")
+  version        Int          @default(1)
+  status         SecretStatus @default(ACTIVE)
+  lastRotatedAt  DateTime?    @map("last_rotated_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User           @relation("SecretCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  shares       OneTimeShare[]
+
+  @@unique([organizationId, name, environment])
+  @@index([organizationId, status])
+  @@map("secrets")
+}
+
+model OneTimeShare {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  secretId       String?   @map("secret_id") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  label          String?
+  tokenHash      String    @unique @map("token_hash")
+  ciphertext     String
+  iv             String
+  authTag        String    @map("auth_tag")
+  expiresAt      DateTime  @map("expires_at")
+  consumedAt     DateTime? @map("consumed_at")
+  maxViews       Int       @default(1) @map("max_views")
+  viewCount      Int       @default(0) @map("view_count")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  secret       Secret?      @relation(fields: [secretId], references: [id], onDelete: SetNull)
+  createdBy    User         @relation("ShareCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@index([expiresAt])
+  @@map("one_time_shares")
+}
+
+model AuditLog {
+  id             String      @id @default(uuid()) @db.Uuid
+  organizationId String      @map("organization_id") @db.Uuid
+  actorId        String?     @map("actor_id") @db.Uuid
+  action         AuditAction
+  targetType     String      @map("target_type")
+  targetId       String?     @map("target_id")
+  metadata       Json        @default("{}")
+  ipAddress      String?     @map("ip_address")
+  userAgent      String?     @map("user_agent")
+  requestId      String      @map("request_id")
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User?        @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([actorId])
+  @@map("audit_logs")
+}
